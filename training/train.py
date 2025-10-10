@@ -123,7 +123,7 @@ def run(
         optim="adamw_torch_fused",
         lr_scheduler_type="cosine",
         gradient_accumulation_steps=grad_accum,
-        report_to="none",
+        report_to="wandb",
 
         save_total_limit=2,
         predict_with_generate=True,
