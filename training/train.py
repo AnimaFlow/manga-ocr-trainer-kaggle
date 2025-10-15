@@ -39,18 +39,22 @@ class SaveProcessorCallback(TrainerCallback):
         self.processor = processor
 
     def on_save(self, args, state, control, **kwargs):
+        if hasattr(state, "is_world_process_zero") and not state.is_world_process_zero:
+            return
         checkpoint_dir = os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
         if os.path.exists(checkpoint_dir):
             self._save_processor_components(checkpoint_dir)
 
     def _save_processor_components(self, save_dir):
-        self.processor.tokenizer.save_pretrained(save_dir)
-        self.processor.image_processor.save_pretrained(save_dir)
-        self.processor.save_pretrained(save_dir)
+        try:
+            self.processor.save_pretrained(save_dir)
+        except Exception:
+            self.processor.tokenizer.save_pretrained(save_dir)
+            self.processor.image_processor.save_pretrained(save_dir)
 
 
 def run(
-    run_name="manga_deit_tiny_hyperparam3.5_exp",
+    run_name="manga_deit_tiny_hyperparam3.7_exp",
     encoder_name="facebook/deit-tiny-patch16-224",
     decoder_name="cl-tohoku/bert-base-japanese-char-v2",
     max_len=300,
@@ -96,14 +100,15 @@ def run(
 
     training_args = Seq2SeqTrainingArguments(
         output_dir=str(TRAIN_ROOT),
+        # --- saving format clarity ---
+        save_safetensors=True,  # keep default explicit; matches model.safetensors
+        # --- your existing args ---
         per_device_train_batch_size=batch_size,
         per_device_eval_batch_size=batch_size,
         learning_rate=1.61803e-4,
         weight_decay=0.05,
         warmup_ratio=0.06,
         max_grad_norm=1.0,
-
-
         eval_strategy="steps",
         save_strategy="steps",
         logging_steps=logging_steps,
@@ -113,8 +118,6 @@ def run(
         metric_for_best_model="cer",
         greater_is_better=False,
         load_best_model_at_end=True,
-
-
         fp16=torch.cuda.is_available() and fp16,
         dataloader_num_workers=4,
         dataloader_pin_memory=torch.cuda.is_available(),
@@ -124,7 +127,6 @@ def run(
         lr_scheduler_type="cosine",
         gradient_accumulation_steps=grad_accum,
         report_to="wandb",
-
         save_total_limit=2,
         predict_with_generate=True,
         generation_max_length=max_len,
@@ -137,6 +139,7 @@ def run(
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         data_collator=default_data_collator,
+        tokenizer=processor.tokenizer,  # <--- lets Trainer save tokenizer too
         callbacks=[
             EarlyStoppingCallback(
                 early_stopping_patience=early_stopping_patience,
@@ -151,15 +154,17 @@ def run(
     final_model_dir = os.path.join(str(TRAIN_ROOT), "final_model")
     os.makedirs(final_model_dir, exist_ok=True)
 
+    # Save model (will include config + model.safetensors if save_safetensors=True)
     trainer.save_model(final_model_dir)
-    processor.tokenizer.save_pretrained(final_model_dir)
-    processor.image_processor.save_pretrained(final_model_dir)
+
+    # Save the full processor so AutoProcessor can reload seamlessly
+    try:
+        processor.save_pretrained(final_model_dir)
+    except Exception:
+        processor.tokenizer.save_pretrained(final_model_dir)
+        processor.image_processor.save_pretrained(final_model_dir)
 
     print(f"\n final model saved to: {final_model_dir}")
-    print("model components saved:")
-    print("model weights: config.json, pytorch_model.bin")
-    print("tokenizer: tokenizer_config.json, vocab.txt, etc.")
-    print("image processor: preprocessor_config.json")
     print(f"\n checkpoints saved in: {str(TRAIN_ROOT)}/checkpoint-*")
 
 if __name__ == "__main__":
