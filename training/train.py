@@ -4,7 +4,7 @@ import os
 import random
 import numpy as np
 import torch
-from transformers import Seq2SeqTrainer, Seq2SeqTrainingArguments, TrainerCallback , EarlyStoppingCallback
+from transformers import Seq2SeqTrainer, Seq2SeqTrainingArguments, TrainerCallback , EarlyStoppingCallback, GenerationConfig
 from transformers.data.data_collator import default_data_collator
 
 from envpath.env import TRAIN_ROOT
@@ -35,8 +35,9 @@ if IS_COLAB and not WANDB_API_KEY:
 os.environ["WANDB_PROJECT"] = "manga-ocr"
 
 class SaveProcessorCallback(TrainerCallback):
-    def __init__(self, processor):
+    def __init__(self, processor, model):
         self.processor = processor
+        self.model = model
 
     def on_save(self, args, state, control, **kwargs):
         checkpoint_dir = os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
@@ -47,6 +48,9 @@ class SaveProcessorCallback(TrainerCallback):
         self.processor.tokenizer.save_pretrained(save_dir)
         self.processor.image_processor.save_pretrained(save_dir)
         self.processor.save_pretrained(save_dir)
+        # Save generation config with each checkpoint
+        if hasattr(self.model, 'generation_config') and self.model.generation_config is not None:
+            self.model.generation_config.save_pretrained(save_dir)
 
 
 def run(
@@ -86,6 +90,21 @@ def run(
     print(f"Using device: {device}")
 
     model, processor = get_model(encoder_name, decoder_name, max_len, num_decoder_layers)
+    
+    
+    generation_config = GenerationConfig(
+        max_length=max_len,
+        num_beams=4,
+        length_penalty=2.0,
+        early_stopping=True,
+        no_repeat_ngram_size=3,
+        decoder_start_token_id=model.config.decoder_start_token_id,
+        bos_token_id=model.config.bos_token_id,
+        eos_token_id=model.config.eos_token_id,
+        pad_token_id=processor.tokenizer.pad_token_id,
+    )
+    model.generation_config = generation_config
+    
     model = model.to(device)
 
     # keep package 0 for validation
@@ -142,7 +161,7 @@ def run(
                 early_stopping_patience=early_stopping_patience,
                 early_stopping_threshold=early_stopping_threshold
             ),
-            SaveProcessorCallback(processor)
+            SaveProcessorCallback(processor, model)
         ]
     )
 
@@ -154,6 +173,9 @@ def run(
     trainer.save_model(final_model_dir)
     processor.tokenizer.save_pretrained(final_model_dir)
     processor.image_processor.save_pretrained(final_model_dir)
+    
+    # CRITICAL: Explicitly save generation config
+    model.generation_config.save_pretrained(final_model_dir)
 
     print(f"\n final model saved to: {final_model_dir}")
     print("model components saved:")
